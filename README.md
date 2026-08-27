@@ -190,6 +190,12 @@ git status / git diff
 
 具体工具顺序由模型根据任务和执行结果动态决定。
 
+## 完整 Bug Fix Demo
+
+项目已经完成一次由 Mini Coding Agent 真实执行的端到端 Bug 修复演示，覆盖多文件探索、pytest 失败、Reflection、代码修改、重新验证、Git Diff 与运行统计。
+
+详细过程与真实数据请查看：[完整 Bug Fix Demo](DEMO.md)。
+
 ## 安全与资源控制
 
 当前实现包含以下保护措施：

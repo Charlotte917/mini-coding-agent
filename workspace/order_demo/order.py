@@ -9,5 +9,5 @@ def calculate_total(unit_price, quantity, discount_rate=0):
         raise ValueError("折扣率必须在 0 到 100 之间")
 
     subtotal = unit_price * quantity
-    discount_amount = unit_price * discount_rate / 100
+    discount_amount = subtotal * discount_rate / 100
     return round(subtotal - discount_amount, 2)
