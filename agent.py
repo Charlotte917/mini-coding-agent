@@ -1,24 +1,64 @@
 import json
+import time
 
+from config import (
+    CONTEXT_KEEP_RECENT_BLOCKS,
+    CONTEXT_MANAGEMENT_ENABLED,
+    CONTEXT_MAX_MESSAGES,
+    CONTEXT_MAX_TOOL_OUTPUT_CHARS,
+    MAX_COST_RMB,
+    MAX_TOTAL_TOKENS,
+)
+from context_manager import ContextManager
 from llm import LLM
-from tools import TOOLS, execute_bash, list_files, read_file, search_files, write_file
+from tools import TOOLS, execute_tool
+from trajectory import TrajectoryLogger
 
 
 class CodingAgent:
-    def __init__(self, max_iterations=10):
+    def __init__(
+        self,
+        max_iterations=10,
+        max_total_tokens=MAX_TOTAL_TOKENS,
+        max_cost_rmb=MAX_COST_RMB,
+    ):
         self.llm = LLM()
         self.max_iterations = max_iterations
+        self.max_total_tokens = max_total_tokens
+        self.max_cost_rmb = max_cost_rmb
+        self.context_manager = ContextManager(
+            enabled=CONTEXT_MANAGEMENT_ENABLED,
+            max_messages=CONTEXT_MAX_MESSAGES,
+            keep_recent_blocks=CONTEXT_KEEP_RECENT_BLOCKS,
+            max_tool_output_chars=CONTEXT_MAX_TOOL_OUTPUT_CHARS,
+        )
+        self.llm_call_count = 0
         print("CodingAgent 初始化成功")
+
+    def call_llm(self, messages, **kwargs):
+        self.llm_call_count += 1
+        prepared_messages = self.context_manager.prepare_messages(messages)
+        return self.llm.chat(prepared_messages, **kwargs)
 
     def create_plan(self, task):
         plan_messages = [
             {
                 "role": "system",
                 "content": (
-                    "你负责为 Coding Agent 制定简短的执行计划。"
-                    "请根据用户任务输出 3 到 5 个步骤，只输出计划，不要开始执行。"
-                    "计划应简洁、具体，并包含必要的定位、验证和重新测试步骤。"
-                    "如果任务涉及修改代码，最后一步应包含查看代码改动并整理修改报告。"
+                    "你只负责为 Coding Agent 制定简短的执行计划，不要开始执行。"
+                    "后续执行阶段的 Coding Agent 可以独立使用以下能力："
+                    "list_files 查看 workspace 目录，"
+                    "search_files 搜索代码，"
+                    "read_file 读取 workspace 文件，"
+                    "write_file 创建或修改文件，"
+                    "execute_bash 运行 Python、pytest、git status 和 git diff。"
+                    "因此制定计划时，必须假设 Agent 能自己读取 workspace 文件并运行代码。"
+                    "禁止要求用户粘贴代码、提供文件内容或手动运行命令。"
+                    "请根据用户任务直接输出 3 到 5 个编号步骤，不要输出询问、解释或额外对话。"
+                    "如果任务涉及修改代码，计划应覆盖："
+                    "定位或读取代码、运行确认问题、修改代码、重新运行验证。"
+                    "如果用户还要求查看改动或生成修改报告，"
+                    "最后一步应包含 git status、git diff 和最终总结。"
                 ),
             },
             {
@@ -27,7 +67,7 @@ class CodingAgent:
             },
         ]
 
-        response = self.llm.chat(plan_messages)
+        response = self.call_llm(plan_messages)
         return response.content
 
     @staticmethod
@@ -59,18 +99,138 @@ class CodingAgent:
             },
         ]
 
-        response = self.llm.chat(reflection_messages)
+        response = self.call_llm(reflection_messages)
         return response.content
 
-    def run(self, task):
-        plan = self.create_plan(task)
-        print("\n执行计划：")
-        print(plan)
+    @staticmethod
+    def print_stats(stats):
+        try:
+            print("\n运行统计：")
+            print(f"LLM 调用：{stats['llm_calls']}")
+            print(f"Agent 轮数：{stats['iterations']}")
+            print(f"Tool Calls：{stats['tool_calls']}")
+            print(f"Reflection：{stats['reflections']}")
+            print(f"耗时：{stats['duration_seconds']:.1f} 秒")
+            print("\nToken Usage：")
+            print(f"输入 Token：{stats['input_tokens']}")
+            print(f"输出 Token：{stats['output_tokens']}")
+            print(f"总 Token：{stats['total_tokens']}")
+            print("\nEstimated Cost：")
+            print(f"输入成本：{stats['input_cost_rmb']:.6f} 元")
+            print(f"输出成本：{stats['output_cost_rmb']:.6f} 元")
+            print(f"总估算成本：{stats['estimated_cost_rmb']:.6f} 元")
+        except (OSError, UnicodeError) as error:
+            print(f"警告：运行统计输出失败：{error}")
 
-        messages = [
-            {
-                "role": "system",
-                "content": (
+    def build_stats(
+        self,
+        start_time,
+        iterations,
+        tool_calls,
+        reflections,
+        status,
+    ):
+        token_usage = self.llm.get_usage()
+        context_stats = self.context_manager.get_stats()
+
+        return {
+            "llm_calls": self.llm_call_count,
+            "iterations": iterations,
+            "tool_calls": tool_calls,
+            "reflections": reflections,
+            **token_usage,
+            "max_total_tokens": self.max_total_tokens,
+            "max_cost_rmb": self.max_cost_rmb,
+            **context_stats,
+            "duration_seconds": round(time.perf_counter() - start_time, 3),
+            "status": status,
+        }
+
+    def check_budget(self):
+        usage = self.llm.get_usage()
+
+        if (
+            self.max_total_tokens is not None
+            and usage["total_tokens"] >= self.max_total_tokens
+        ):
+            return "token_limit"
+
+        if (
+            self.max_cost_rmb is not None
+            and usage["estimated_cost_rmb"] >= self.max_cost_rmb
+        ):
+            return "cost_limit"
+
+        return None
+
+    def finish_if_budget_exceeded(
+        self,
+        trajectory,
+        runtime_start,
+        total_iterations,
+        tool_call_count,
+        reflection_count,
+    ):
+        status = self.check_budget()
+        if status is None:
+            return False
+
+        usage = self.llm.get_usage()
+        if status == "token_limit":
+            final_answer = (
+                "已达到 Token 使用上限，任务已安全停止。\n\n"
+                f"当前总 Token：{usage['total_tokens']}\n"
+                f"Token 上限：{self.max_total_tokens}"
+            )
+        else:
+            final_answer = (
+                "已达到成本预算上限，任务已安全停止。\n\n"
+                f"当前估算成本：{usage['estimated_cost_rmb']:.6f} 元\n"
+                f"成本上限：{self.max_cost_rmb:.6f} 元"
+            )
+
+        print("\nAgent：")
+        print(final_answer)
+        stats = self.build_stats(
+            runtime_start,
+            total_iterations,
+            tool_call_count,
+            reflection_count,
+            status,
+        )
+        trajectory.finish(final_answer, total_iterations, stats=stats)
+        self.print_stats(stats)
+        return True
+
+    def run(self, task):
+        trajectory = TrajectoryLogger(task)
+        runtime_start = time.perf_counter()
+        self.llm_call_count = 0
+        self.llm.reset_usage()
+        self.context_manager.reset_stats()
+        total_iterations = 0
+        tool_call_count = 0
+        reflection_count = 0
+
+        try:
+            plan = self.create_plan(task)
+            trajectory.set_plan(plan)
+            print("\n执行计划：")
+            print(plan)
+
+            if self.finish_if_budget_exceeded(
+                trajectory,
+                runtime_start,
+                total_iterations,
+                tool_call_count,
+                reflection_count,
+            ):
+                return
+
+            messages = [
+                {
+                    "role": "system",
+                    "content": (
                     "你是一个 Coding Agent，负责帮助用户分析和解决代码问题。"
                     "当用户要求查看 workspace 中的文件时，请调用 list_files 工具。"
                     "当不知道相关代码在哪个文件时，请调用 search_files 工具搜索定位。"
@@ -87,66 +247,124 @@ class CodingAgent:
                     "最终修改报告必须清晰包含：修改文件、主要修改、修改原因、"
                     "验证命令和验证结果。"
                     "如果未修改任何文件，则无需执行 Git 命令，但仍要说明检查和验证结果。"
-                ),
-            },
-            {
-                "role": "user",
-                "content": task,
-            },
-            {
-                "role": "assistant",
-                "content": f"执行计划：\n{plan}",
-            },
-        ]
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": task,
+                },
+                {
+                    "role": "assistant",
+                    "content": f"执行计划：\n{plan}",
+                },
+            ]
 
-        for _ in range(self.max_iterations):
-            response = self.llm.chat(messages, tools=TOOLS)
-            messages.append(response)
+            for iteration in range(1, self.max_iterations + 1):
+                total_iterations = iteration
+                trajectory.start_iteration(iteration)
+                response = self.call_llm(messages, tools=TOOLS)
+                messages.append(response)
 
-            if not response.tool_calls:
-                print("\nAgent：")
-                print(response.content)
-                return
+                if self.finish_if_budget_exceeded(
+                    trajectory,
+                    runtime_start,
+                    total_iterations,
+                    tool_call_count,
+                    reflection_count,
+                ):
+                    return
 
-            failed_result = None
+                if not response.tool_calls:
+                    final_answer = response.content or ""
+                    print("\nAgent：")
+                    print(final_answer)
+                    stats = self.build_stats(
+                        runtime_start,
+                        total_iterations,
+                        tool_call_count,
+                        reflection_count,
+                        "success",
+                    )
+                    trajectory.finish(final_answer, total_iterations, stats=stats)
+                    self.print_stats(stats)
+                    return
 
-            for tool_call in response.tool_calls:
-                arguments = json.loads(tool_call.function.arguments)
+                failed_result = None
 
-                if tool_call.function.name == "list_files":
-                    result = list_files(**arguments)
-                elif tool_call.function.name == "search_files":
-                    result = search_files(**arguments)
-                elif tool_call.function.name == "read_file":
-                    result = read_file(**arguments)
-                elif tool_call.function.name == "execute_bash":
-                    result = execute_bash(**arguments)
-                elif tool_call.function.name == "write_file":
-                    result = write_file(**arguments)
-                else:
-                    result = f"错误：未知工具 {tool_call.function.name}"
+                for tool_call in response.tool_calls:
+                    tool_call_count += 1
+                    arguments = json.loads(tool_call.function.arguments)
+                    tool_name = tool_call.function.name
+                    result = execute_tool(tool_name, arguments)
+                    trajectory.record_tool_call(
+                        iteration,
+                        tool_name,
+                        arguments,
+                        result,
+                    )
 
-                messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": tool_call.id,
-                        "content": result,
-                    }
-                )
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": tool_call.id,
+                            "content": result,
+                        }
+                    )
 
-                if tool_call.function.name == "execute_bash" and self.bash_failed(result):
-                    failed_result = result
+                    if tool_name == "execute_bash" and self.bash_failed(result):
+                        failed_result = result
 
-            if failed_result is not None:
-                reflection = self.create_reflection(messages, failed_result)
-                print("\nReflection：")
-                print(reflection)
-                messages.append(
-                    {
-                        "role": "assistant",
-                        "content": f"Reflection：\n{reflection}",
-                    }
-                )
+                if failed_result is not None:
+                    reflection_count += 1
+                    reflection = self.create_reflection(messages, failed_result)
+                    trajectory.record_reflection(
+                        iteration,
+                        failed_result,
+                        reflection,
+                    )
+                    print("\nReflection：")
+                    print(reflection)
+                    messages.append(
+                        {
+                            "role": "assistant",
+                            "content": f"Reflection：\n{reflection}",
+                        }
+                    )
 
-        print("\nAgent：")
-        print("达到最大执行轮数")
+                    if self.finish_if_budget_exceeded(
+                        trajectory,
+                        runtime_start,
+                        total_iterations,
+                        tool_call_count,
+                        reflection_count,
+                    ):
+                        return
+
+            final_answer = "达到最大执行轮数"
+            print("\nAgent：")
+            print(final_answer)
+            stats = self.build_stats(
+                runtime_start,
+                total_iterations,
+                tool_call_count,
+                reflection_count,
+                "max_iterations",
+            )
+            trajectory.finish(final_answer, total_iterations, stats=stats)
+            self.print_stats(stats)
+        except Exception as exc:
+            stats = self.build_stats(
+                runtime_start,
+                total_iterations,
+                tool_call_count,
+                reflection_count,
+                "error",
+            )
+            trajectory.finish(
+                "",
+                total_iterations,
+                stats=stats,
+                error=str(exc),
+            )
+            self.print_stats(stats)
+            raise

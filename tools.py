@@ -1,11 +1,13 @@
 import shlex
-import subprocess
 import sys
 from pathlib import Path
+
+from environment import LocalEnvironment
 
 
 WORKSPACE_DIR = (Path(__file__).resolve().parent / "workspace").resolve()
 COMMAND_TIMEOUT = 30
+EXECUTION_ENVIRONMENT = LocalEnvironment()
 MAX_SEARCH_RESULTS = 50
 MAX_SEARCH_LINE_LENGTH = 300
 SEARCHABLE_EXTENSIONS = {
@@ -174,31 +176,22 @@ def execute_bash(command):
     else:
         return "错误：当前只允许 python、pytest、git status 和 git diff。"
 
-    try:
-        result = subprocess.run(
-            safe_command,
-            cwd=WORKSPACE_DIR,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=COMMAND_TIMEOUT,
-        )
-    except subprocess.TimeoutExpired as error:
-        return (
-            "exit_code: -1\n"
-            f"stdout:\n{error.stdout or ''}\n"
-            f"stderr:\n{error.stderr or ''}\n"
-            f"error: 命令执行超过 {COMMAND_TIMEOUT} 秒，已停止。"
-        )
-    except OSError as error:
-        return f"exit_code: -1\nstdout:\n\nstderr:\n{error}"
+    result = EXECUTION_ENVIRONMENT.run(
+        safe_command,
+        cwd=WORKSPACE_DIR,
+        timeout=COMMAND_TIMEOUT,
+    )
 
-    return (
-        f"exit_code: {result.returncode}\n"
+    output = (
+        f"exit_code: {result.exit_code}\n"
         f"stdout:\n{result.stdout}\n"
         f"stderr:\n{result.stderr}"
     )
+
+    if result.error:
+        output += f"\nerror: {result.error}"
+
+    return output
 
 
 LIST_FILES_TOOL = {
@@ -313,3 +306,21 @@ TOOLS = [
     WRITE_FILE_TOOL,
     EXECUTE_BASH_TOOL,
 ]
+
+
+TOOL_REGISTRY = {
+    "list_files": list_files,
+    "search_files": search_files,
+    "read_file": read_file,
+    "write_file": write_file,
+    "execute_bash": execute_bash,
+}
+
+
+def execute_tool(name, arguments):
+    tool = TOOL_REGISTRY.get(name)
+
+    if tool is None:
+        return f"错误：未知工具 {name}"
+
+    return tool(**arguments)
