@@ -124,12 +124,12 @@ flowchart TD
 进入项目目录后执行：
 
 ```bash
-python -m pip install openai python-dotenv pytest
+python -m pip install -r requirements.txt
 ```
 
 ### 2. 配置模型接口
 
-在项目根目录创建 `.env`：
+将 `.env.example` 复制为 `.env`，然后填写自己的 API 配置：
 
 ```env
 OPENAI_API_KEY=your_api_key
