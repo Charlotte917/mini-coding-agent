@@ -18,7 +18,7 @@ from trajectory import TrajectoryLogger
 class CodingAgent:
     def __init__(
         self,
-        max_iterations=10,
+        max_iterations=20,
         max_total_tokens=MAX_TOTAL_TOKENS,
         max_cost_rmb=MAX_COST_RMB,
     ):
