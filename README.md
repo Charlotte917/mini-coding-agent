@@ -124,7 +124,7 @@ flowchart TD
 进入项目目录后执行：
 
 ```bash
-python -m pip install openai python-dotenv
+python -m pip install openai python-dotenv pytest
 ```
 
 ### 2. 配置模型接口

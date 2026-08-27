@@ -139,7 +139,7 @@ discount = subtotal × discount_rate ÷ 100
 total = subtotal - discount
 ```
 
-Agent 本次只修改了一行业务逻辑，没有夸大修改范围。
+Git Diff 显示，本次修复最终产生的有效业务代码变更仅为1行；Agent 实际通过 `write_file` 写入的是完整文件内容。
 
 ## 修复后验证
 

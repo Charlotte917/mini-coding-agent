@@ -66,7 +66,7 @@ flowchart TB
         BASH --> POLICY
     end
 
-    SCHEMAS -.->|"随请求提供工具说明"| LLM
+    SCHEMAS -.->|"仅在 Agent Loop 调用时提供 Tool Schemas"| LLM
     AGENT -->|"tool_calls"| DISPATCH
 
     subgraph Execution["5. 本地执行环境层 · environment.py"]
@@ -108,11 +108,15 @@ flowchart TB
 
 用户任务从 `main.py` 进入，由 `CodingAgent` 统一控制 Planning、Agent Loop、Reflection、预算检查和最终回答。`CodingAgent` 维护完整消息历史，并通过统一的 `call_llm()` 入口调用模型。
 
+Planning 本身也是一次 LLM 调用，并通过统一的 `call_llm()` 入口经过 `ContextManager` 后进入模型层。
+
 模型返回普通 `content` 时，Agent 可以结束任务并生成最终报告；返回 `tool_calls` 时，Agent 会通过 Tool Registry 执行对应工具，再把观察结果加入下一轮上下文。
 
 ## 工具执行
 
 `TOOLS` 是发送给模型的工具说明，`TOOL_REGISTRY` 是 Python 运行时的函数映射，两者属于同一套工具系统的不同部分。
+
+Planning 和 Reflection 的模型调用不携带 Tools；只有 Agent Loop 调用模型时才会提供 `TOOLS` 中的 Tool Schemas。
 
 文件类工具直接在 `workspace/` 安全边界内操作。`execute_bash` 先完成命令白名单、路径和参数检查，再把合法参数交给 `LocalEnvironment`。`LocalEnvironment` 使用 `subprocess.run` 在宿主机执行命令。
 
@@ -120,7 +124,7 @@ flowchart TB
 
 ## Reflection 失败路径
 
-Reflection 不是独立 Agent，也不是每轮都会运行。只有 `execute_bash` 返回非零退出状态或执行错误时，`CodingAgent` 才会调用 Reflection 分析失败原因，并将结果加入完整消息历史，供下一轮 Agent Loop 使用。
+Reflection 不是独立 Agent，也不是每轮都会运行。它由 `execute_bash` 的非零退出状态或执行错误触发，其分析过程同样通过 `call_llm()` 调用模型；生成的 Reflection 随后写入完整消息历史，供下一轮 Agent Loop 使用。
 
 ## 上下文管理
 
